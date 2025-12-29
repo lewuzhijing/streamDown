@@ -1,4 +1,3 @@
-检查以下代码的问题
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import StreamDown from './components/StreamDown.vue'
@@ -204,14 +203,14 @@ const startStreaming = () => {
   const stream = () => {
     if (index < content.length) {
       // 每次增加一定数量的字符
-      const chunkSize = Math.random() * 5 + 3 // 3-8个字符
+      const chunkSize = Math.floor(Math.random() * 6) + 3 // 3-8个字符
       streamContent.value = content.substring(0, index + chunkSize)
       index += chunkSize
 
       if (index >= content.length) {
         streaming.value = false
       } else {
-        setTimeout(stream, 10 + Math.random() * 10) // 每100ms输出一次
+        setTimeout(stream, 10) // 每10ms输出一次
       }
     } else {
       streaming.value = false

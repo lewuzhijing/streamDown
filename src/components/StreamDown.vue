@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { ref, onMounted, watch, nextTick, onUnmounted } from 'vue'
 import { marked } from 'marked'
-import hljs from 'highlight.js'
-import 'highlight.js/styles/github-dark.css'
 import katex from 'katex'
+import hljs from 'highlight.js'
 import 'katex/dist/katex.min.css'
+import 'highlight.js/styles/github.min.css'
 
 // Props定义
 interface Props {
@@ -25,6 +25,12 @@ const renderedHtml = ref('')
 const imageCache = new Set<string>() // 图片URL缓存，防止重复加载
 const renderedImages = new Map<string, boolean>() // 已渲染的图片
 
+// 增量渲染相关状态
+const lastRenderedLength = ref(0) // 上次渲染的内容长度
+const containerRef = ref<HTMLElement | null>(null) // 容器引用
+let rafId: number | null = null // requestAnimationFrame ID
+let pendingUpdate = false // 是否有待处理的更新
+
 // 流式渲染函数
 let streamTimer: number | null = null
 let currentIndex = 0
@@ -44,9 +50,7 @@ const startStreaming = (content: string) => {
       displayContent.value = content.substring(0, currentIndex + nextChunk.length)
       currentIndex += nextChunk.length
 
-      nextTick(() => {
-        renderMarkdown()
-      })
+      scheduleUpdate()
     } else {
       if (streamTimer) {
         clearInterval(streamTimer)
@@ -91,34 +95,164 @@ const getNextChunk = (content: string, index: number): string => {
   return remaining[0] || ''
 }
 
-// 渲染Markdown
-const renderMarkdown = () => {
+// 保存用户选择状态
+const saveSelection = (): { start: number; end: number; node: Node | null } | null => {
+  const selection = window.getSelection()
+  if (!selection || selection.rangeCount === 0) return null
+
+  const range = selection.getRangeAt(0)
+  const container = containerRef.value
+  if (!container || !container.contains(range.commonAncestorContainer)) return null
+
+  // 计算相对于容器的偏移量
+  const preRange = range.cloneRange()
+  preRange.selectNodeContents(container)
+  preRange.setEnd(range.startContainer, range.startOffset)
+  const start = preRange.toString().length
+
+  preRange.setEnd(range.endContainer, range.endOffset)
+  const end = preRange.toString().length
+
+  return { start, end, node: range.commonAncestorContainer }
+}
+
+// 恢复用户选择状态
+const restoreSelection = (saved: { start: number; end: number } | null) => {
+  if (!saved || !containerRef.value) return
+
+  const selection = window.getSelection()
+  if (!selection) return
+
+  try {
+    const range = document.createRange()
+    const container = containerRef.value
+
+    // 简单的文本节点遍历来恢复选择
+    let currentPos = 0
+    let startNode: Node | null = null
+    let startOffset = 0
+    let endNode: Node | null = null
+    let endOffset = 0
+
+    const walker = document.createTreeWalker(
+      container,
+      NodeFilter.SHOW_TEXT,
+      null
+    )
+
+    let node: Node | null
+    while ((node = walker.nextNode())) {
+      const textLength = node.textContent?.length || 0
+
+      if (!startNode && currentPos + textLength >= saved.start) {
+        startNode = node
+        startOffset = saved.start - currentPos
+      }
+
+      if (!endNode && currentPos + textLength >= saved.end) {
+        endNode = node
+        endOffset = saved.end - currentPos
+        break
+      }
+
+      currentPos += textLength
+    }
+
+    if (startNode && endNode) {
+      range.setStart(startNode, startOffset)
+      range.setEnd(endNode, endOffset)
+      selection.removeAllRanges()
+      selection.addRange(range)
+    }
+  } catch (error) {
+    // 恢复失败时静默处理
+    console.warn('恢复选择状态失败:', error)
+  }
+}
+
+// 增量渲染 Markdown（核心优化方案）
+const renderMarkdownIncremental = () => {
   if (!displayContent.value) {
     renderedHtml.value = ''
+    lastRenderedLength.value = 0
     return
   }
 
+  // 如果内容长度没有增加，不需要更新
+  if (displayContent.value.length <= lastRenderedLength.value) {
+    return
+  }
+
+  // 保存用户选择状态
+  const savedSelection = saveSelection()
+
   try {
-    // 配置marked选项
+    // 配置 marked 选项
     marked.use({
       breaks: true,
       gfm: true
     })
 
-    // 代码高亮在后续DOM处理中完成
+    // 渲染完整内容（marked 会处理增量部分）
+    const currentHtml = marked.parse(displayContent.value) as string
+    let html = renderLatex(currentHtml)
+    html = processImages(html)
 
-    // 渲染Markdown（代码高亮在DOM中处理，避免类型问题）
+    // 更新渲染的 HTML
+    renderedHtml.value = html
+    lastRenderedLength.value = displayContent.value.length
+
+    // 等待 DOM 更新后处理
+    nextTick(() => {
+      highlightCodeBlocks()
+      renderLatexInDOM()
+      handleImageLoading()
+
+      // 恢复用户选择状态
+      if (savedSelection) {
+        restoreSelection(savedSelection)
+      }
+
+      // 流式输出时自动滚动到底部
+      if (props.streaming) {
+        scrollToBottom()
+      }
+    })
+  } catch (error) {
+    console.error('Markdown渲染错误:', error)
+    renderedHtml.value = '<p>渲染错误，请检查内容格式</p>'
+  }
+}
+
+
+// 渲染 Markdown（保留原方法作为备用）
+const renderMarkdown = () => {
+  if (!displayContent.value) {
+    renderedHtml.value = ''
+    lastRenderedLength.value = 0
+    return
+  }
+
+  try {
+    // 配置 marked 选项
+    marked.use({
+      breaks: true,
+      gfm: true
+    })
+
+    // 渲染 Markdown
     let html = marked.parse(displayContent.value) as string
 
-    // 处理LaTeX公式
+    // 处理 LaTeX 公式
     html = renderLatex(html)
 
     // 处理图片（防重复、防闪烁）
     html = processImages(html)
 
     renderedHtml.value = html
+    lastRenderedLength.value = displayContent.value.length
 
-    // 等待DOM更新后处理代码块和公式
+    // 等待 DOM 更新后处理代码块和公式
     nextTick(() => {
       highlightCodeBlocks()
       renderLatexInDOM()
@@ -365,23 +499,74 @@ const renderLatexInDOM = () => {
 // 处理图片（防重复、防闪烁）
 const processImages = (html: string): string => {
   return html.replace(/<img[^>]+src="([^"]+)"[^>]*>/gi, (_match, src) => {
+    // 规范化图片URL（移除查询参数中的重复部分，但保留必要的参数）
+    const normalizedSrc = src.trim()
+
     // 检查是否已经渲染过
-    if (renderedImages.has(src)) {
-      // 如果已渲染，返回已存在的图片（不重复创建）
-      return `<img src="${src}" class="streamdown-image" data-rendered="true" data-src="${src}" style="display: block; opacity: 1;" />`
+    if (renderedImages.has(normalizedSrc)) {
+      // 如果已渲染，返回一个标记，后续在DOM中会检查并复用已存在的图片
+      return `<img src="${normalizedSrc}" class="streamdown-image" data-rendered="true" data-src="${normalizedSrc}" data-skip-load="true" style="display: block; opacity: 1;" />`
     }
 
     // 标记为已渲染
-    renderedImages.set(src, true)
-    imageCache.add(src)
+    renderedImages.set(normalizedSrc, true)
+    imageCache.add(normalizedSrc)
 
     // 添加加载处理，防止闪烁
-    return `<img src="${src}" class="streamdown-image" data-src="${src}" loading="lazy" onload="this.style.opacity='1'; this.onload=null;" onerror="this.style.display='none';" style="opacity: 0; transition: opacity 0.3s ease-in-out; display: block;" />`
+    return `<img src="${normalizedSrc}" class="streamdown-image" data-src="${normalizedSrc}" data-needs-load="true" loading="lazy" onload="this.style.opacity='1'; this.onload=null;" onerror="this.style.display='none';" style="opacity: 0; transition: opacity 0.3s ease-in-out; display: block;" />`
   })
 }
 
 // 高亮代码块（确保无布局抖动）
 const highlightedCodeBlocks = new Set<Element>() // 记录已高亮的代码块
+const codeBlocksWithCopy = new Set<Element>() // 记录已添加复制按钮的代码块
+
+// 添加复制按钮（支持流式渲染中的实时复制）
+const addCopyButton = (pre: HTMLElement, code: string) => {
+  // 如果已经存在复制按钮，更新其代码内容引用
+  let btn = pre.querySelector('.copy-btn') as HTMLButtonElement
+
+  if (!btn) {
+    // 创建新的复制按钮
+    btn = document.createElement('button')
+    btn.className = 'copy-btn'
+    btn.textContent = '复制'
+    pre.appendChild(btn)
+    codeBlocksWithCopy.add(pre)
+  }
+
+  // 更新按钮的点击事件，始终获取当前代码块的最新内容
+  btn.onclick = async () => {
+    // 实时获取当前代码块的内容（支持流式渲染中的部分代码）
+    const codeBlock = pre.querySelector('code')
+    const currentCode = codeBlock?.textContent || codeBlock?.innerText || code || ''
+
+    if (!currentCode.trim()) {
+      btn.textContent = '无内容'
+      setTimeout(() => btn.textContent = '复制', 1000)
+      return
+    }
+
+    try {
+      await navigator.clipboard.writeText(currentCode)
+      btn.textContent = '已复制'
+      setTimeout(() => btn.textContent = '复制', 2000)
+    } catch {
+      // 降级方案
+      const textarea = document.createElement('textarea')
+      textarea.value = currentCode
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      textarea.style.pointerEvents = 'none'
+      document.body.appendChild(textarea)
+      textarea.select()
+      document.execCommand('copy')
+      document.body.removeChild(textarea)
+      btn.textContent = '已复制'
+      setTimeout(() => btn.textContent = '复制', 2000)
+    }
+  }
+}
 
 const highlightCodeBlocks = () => {
   const container = document.getElementById('streamdown-container')
@@ -389,76 +574,181 @@ const highlightCodeBlocks = () => {
 
   const codeBlocks = container.querySelectorAll('pre code')
   codeBlocks.forEach((block) => {
-    // 如果已经高亮过，跳过
+    const preElement = block.parentElement
+    if (!preElement) return
+
+    const code = block.textContent || ''
+    const language = (block.className.match(/language-(\w+)/) || [])[1] || ''
+
+    // 无论代码块是否完整，都先添加或更新复制按钮
+    // 这样在流式渲染过程中，用户可以随时复制已生成的部分代码
+    if (preElement instanceof HTMLElement) {
+      addCopyButton(preElement, code)
+    }
+
+    // 如果已经高亮过，跳过（但复制按钮已经更新）
     if (highlightedCodeBlocks.has(block)) {
       return
     }
 
-    // 检查代码块是否完整（避免在流式渲染过程中高亮不完整的代码块）
-    const preElement = block.parentElement
-    if (!preElement) return
-
-    // 如果代码块还在变化中，暂时不处理（通过检查是否有未闭合的标记）
-    const code = block.textContent || ''
+    // 如果代码块为空，跳过
     if (!code.trim()) return
 
-    const language = (block.className.match(/language-(\w+)/) || [])[1] || ''
+    // 只有在代码块看起来完整时才进行高亮（避免频繁重渲染）
+    // 检查代码块是否完整：如果包含 ``` 但未闭合，说明还在流式渲染中
+    const isComplete = !code.includes('```') || code.match(/```[\s\S]*?```/)
 
-    try {
-      // 保存原始高度，避免布局抖动
-      const originalHeight = preElement.offsetHeight
+    if (isComplete) {
+      try {
+        // 保存原始高度，避免布局抖动
+        const originalHeight = preElement.offsetHeight
 
-      if (language && hljs.getLanguage(language)) {
-        block.innerHTML = hljs.highlight(code, { language }).value
-      } else {
-        block.innerHTML = hljs.highlightAuto(code).value
+        if (language && hljs.getLanguage(language)) {
+          block.innerHTML = hljs.highlight(code, { language }).value
+        } else {
+          block.innerHTML = hljs.highlightAuto(code).value
+        }
+
+        block.classList.add('hljs')
+        highlightedCodeBlocks.add(block)
+
+        // 确保高度稳定
+        if (preElement.offsetHeight !== originalHeight) {
+          preElement.style.minHeight = `${originalHeight}px`
+        }
+      } catch (error) {
+        console.warn('代码高亮失败:', error)
+        highlightedCodeBlocks.add(block) // 即使失败也标记，避免重复尝试
       }
-
-      block.classList.add('hljs')
-      highlightedCodeBlocks.add(block)
-
-      // 确保高度稳定
-      if (preElement.offsetHeight !== originalHeight) {
-        preElement.style.minHeight = `${originalHeight}px`
-      }
-    } catch (error) {
-      console.warn('代码高亮失败:', error)
-      highlightedCodeBlocks.add(block) // 即使失败也标记，避免重复尝试
+    } else {
+      // 代码块未完整，暂时不高亮，但确保可以选中和复制
+      // 标记为已处理，避免重复检查（但会在下次渲染时再次检查）
+      // 注意：不添加到 highlightedCodeBlocks，这样在代码块完整后可以再次处理
     }
   })
 }
 
-// 处理图片加载（安全的方式）
+// 处理图片加载（安全的方式，防重复渲染）
 const handleImageLoading = () => {
   const container = document.getElementById('streamdown-container')
   if (!container) return
 
-  const images = container.querySelectorAll('img[data-needs-load="true"]')
-  images.forEach((img) => {
+  // 收集所有图片，按src分组处理
+  const allImages = container.querySelectorAll('img.streamdown-image')
+  const imagesBySrc = new Map<string, HTMLImageElement[]>()
+
+  // 按src分组
+  allImages.forEach((img) => {
     const imgElement = img as HTMLImageElement
-    imgElement.removeAttribute('data-needs-load')
-
-    // 如果图片已经加载完成
-    if (imgElement.complete && imgElement.naturalHeight !== 0) {
-      imgElement.style.opacity = '1'
-      return
+    const src = imgElement.getAttribute('data-src') || imgElement.src
+    if (!imagesBySrc.has(src)) {
+      imagesBySrc.set(src, [])
     }
+    imagesBySrc.get(src)!.push(imgElement)
+  })
 
-    // 添加加载事件监听
-    imgElement.onload = () => {
-      imgElement.style.opacity = '1'
-      imgElement.onload = null
-      // 图片加载完成后，如果正在流式输出，滚动到底部
-      if (props.streaming) {
-        scrollToBottom()
+  // 处理每个src的图片组
+  imagesBySrc.forEach((images) => {
+    if (images.length === 0) return
+
+    if (images.length === 1) {
+      // 只有一个图片，正常处理
+      const img = images[0]
+      if (!img) return
+
+      if (img.getAttribute('data-skip-load') === 'true') {
+        // 检查是否真的需要跳过（DOM中可能没有已加载的图片）
+        img.removeAttribute('data-skip-load')
+        img.setAttribute('data-needs-load', 'true')
+      }
+      processSingleImage(img)
+    } else {
+      // 多个相同src的图片，只保留一个
+      // 优先保留已加载完成的图片
+      let keepImg: HTMLImageElement | null = null
+
+      // 首先查找已加载完成的图片
+      for (const img of images) {
+        if (img && img.complete && img.naturalHeight !== 0) {
+          keepImg = img
+          break
+        }
+      }
+
+      // 如果没有已加载完成的，保留第一个需要加载的图片
+      if (!keepImg) {
+        for (const img of images) {
+          if (img && (img.getAttribute('data-needs-load') === 'true' ||
+            img.getAttribute('data-skip-load') === 'true')) {
+            keepImg = img
+            break
+          }
+        }
+        // 如果还是没有，保留第一个
+        if (!keepImg && images[0]) {
+          keepImg = images[0]
+        }
+      }
+
+      // 移除其他重复的图片
+      images.forEach((img) => {
+        if (img && img !== keepImg) {
+          img.remove()
+        }
+      })
+
+      // 处理保留的图片
+      if (keepImg) {
+        if (keepImg.getAttribute('data-skip-load') === 'true') {
+          keepImg.removeAttribute('data-skip-load')
+          keepImg.setAttribute('data-needs-load', 'true')
+        }
+        processSingleImage(keepImg)
       }
     }
-
-    imgElement.onerror = () => {
-      imgElement.style.display = 'none'
-      imgElement.onerror = null
-    }
   })
+}
+
+// 处理单个图片的加载
+const processSingleImage = (imgElement: HTMLImageElement) => {
+  const src = imgElement.getAttribute('data-src') || imgElement.src
+
+  // 移除标记
+  imgElement.removeAttribute('data-needs-load')
+  imgElement.removeAttribute('data-skip-load')
+
+  // 如果图片已经加载完成
+  if (imgElement.complete && imgElement.naturalHeight !== 0) {
+    imgElement.style.opacity = '1'
+    return
+  }
+
+  // 添加加载事件监听
+  imgElement.onload = () => {
+    imgElement.style.opacity = '1'
+    imgElement.onload = null
+
+    // 图片加载完成后，移除DOM中其他相同src的重复图片（双重保险）
+    const container = document.getElementById('streamdown-container')
+    if (container) {
+      const duplicateImages = container.querySelectorAll(`img[data-src="${CSS.escape(src)}"]`)
+      duplicateImages.forEach((dupImg) => {
+        if (dupImg !== imgElement) {
+          dupImg.remove()
+        }
+      })
+    }
+
+    // 图片加载完成后，如果正在流式输出，滚动到底部
+    if (props.streaming) {
+      scrollToBottom()
+    }
+  }
+
+  imgElement.onerror = () => {
+    imgElement.style.display = 'none'
+    imgElement.onerror = null
+  }
 }
 
 // 检查是否在底部（或接近底部）
@@ -503,17 +793,37 @@ const scrollToBottom = () => {
   })
 }
 
+// 批量更新函数（使用 requestAnimationFrame）
+const scheduleUpdate = () => {
+  if (pendingUpdate) return
+  pendingUpdate = true
+
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId)
+  }
+
+  rafId = requestAnimationFrame(() => {
+    pendingUpdate = false
+    renderMarkdownIncremental()
+    rafId = null
+  })
+}
+
 // 监听流式内容变化
 watch(() => props.streamContent, (newContent, oldContent) => {
   if (!newContent) {
     // 内容被清空
     displayContent.value = ''
     currentIndex = 0
+    lastRenderedLength.value = 0
     if (streamTimer) {
       clearInterval(streamTimer)
       streamTimer = null
     }
     renderedHtml.value = ''
+    if (containerRef.value) {
+      containerRef.value.innerHTML = ''
+    }
     return
   }
 
@@ -529,12 +839,11 @@ watch(() => props.streamContent, (newContent, oldContent) => {
         clearInterval(streamTimer)
         streamTimer = null
       }
-      // 立即渲染（外部已控制更新频率）
-      nextTick(() => {
-        renderMarkdown()
-      })
+      // 使用批量更新机制
+      scheduleUpdate()
     } else if (!oldContent || newContent.length <= oldContent.length) {
       // 新内容或重置，启动内部流式输出
+      lastRenderedLength.value = 0
       startStreaming(newContent)
     }
   } else {
@@ -545,6 +854,7 @@ watch(() => props.streamContent, (newContent, oldContent) => {
       clearInterval(streamTimer)
       streamTimer = null
     }
+    // 使用完整渲染
     renderMarkdown()
   }
 }, { immediate: true })
@@ -561,20 +871,35 @@ onUnmounted(() => {
   if (streamTimer) {
     clearInterval(streamTimer)
   }
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId)
+  }
   imageCache.clear()
   renderedImages.clear()
   renderedLatexSet.clear()
   highlightedCodeBlocks.clear()
+  codeBlocksWithCopy.clear()
 })
 
 // 初始化
 onMounted(() => {
-  // 组件仅支持流式渲染，初始化时无需特殊处理
+  // 获取容器引用
+  containerRef.value = document.getElementById('streamdown-container')
+
+  // 如果初始有内容，立即渲染
+  if (props.streamContent) {
+    displayContent.value = props.streamContent
+    if (props.streaming) {
+      scheduleUpdate()
+    } else {
+      renderMarkdown()
+    }
+  }
 })
 </script>
 
 <template>
-  <div id="streamdown-container" class="streamdown-container">
+  <div id="streamdown-container" ref="containerRef" class="streamdown-container">
     <div v-html="renderedHtml" class="streamdown-content"></div>
   </div>
 </template>
@@ -591,10 +916,17 @@ onMounted(() => {
   line-height: 1.6;
   color: #333;
   background: #fff;
+  /* 优化渲染性能，减少布局抖动 */
+  contain: layout style paint;
+  will-change: contents;
 }
 
 .streamdown-content {
   width: 100%;
+  /* 优化文本渲染 */
+  text-rendering: optimizeLegibility;
+  /* 减少重排 */
+  contain: layout style;
 }
 
 /* Markdown基础样式 */
@@ -692,6 +1024,38 @@ onMounted(() => {
   overflow-x: auto;
   margin: 1em 0;
   position: relative;
+  /* 减少代码块渲染时的布局抖动 */
+  contain: layout style;
+  min-height: 1em;
+  /* 预设最小高度，避免高度突变 */
+  /* 确保代码块在流式渲染过程中也可以选中和复制 */
+  user-select: text;
+  -webkit-user-select: text;
+  -moz-user-select: text;
+  -ms-user-select: text;
+  /* 确保可以交互 */
+  pointer-events: auto;
+}
+
+/* 复制按钮样式 */
+:deep(.copy-btn) {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 4px 8px;
+  background: #0366d6;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s;
+  z-index: 10;
+}
+
+:deep(pre:hover .copy-btn) {
+  opacity: 1;
 }
 
 :deep(pre code) {
@@ -702,6 +1066,17 @@ onMounted(() => {
   line-height: 1.45;
   display: block;
   overflow-x: auto;
+  /* 确保文本可以正常选中和复制，即使在流式渲染过程中 */
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  -moz-user-select: text !important;
+  -ms-user-select: text !important;
+  /* 保持文本选择时的样式 */
+  white-space: pre;
+  word-wrap: normal;
+  word-break: normal;
+  /* 确保代码块在流式渲染过程中也可以交互 */
+  pointer-events: auto;
 }
 
 /* 代码高亮样式 */
@@ -717,6 +1092,11 @@ onMounted(() => {
   border-radius: 4px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
   display: block;
+  /* 减少图片加载时的布局抖动 */
+  contain: layout style;
+  /* 为图片预留空间，避免加载时布局跳动 */
+  min-height: 100px;
+  background-color: #f5f5f5;
 }
 
 /* LaTeX公式样式 */
