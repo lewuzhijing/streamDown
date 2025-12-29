@@ -24,6 +24,8 @@ const displayContent = ref('')
 const renderedHtml = ref('')
 const imageCache = new Set<string>() // 图片URL缓存，防止重复加载
 const renderedImages = new Map<string, boolean>() // 已渲染的图片
+const loadedImages = new Map<string, HTMLImageElement>() // 已加载完成的图片元素缓存
+const imageDimensions = new Map<string, { width: number; height: number }>() // 图片尺寸缓存
 
 // 增量渲染相关状态
 const lastRenderedLength = ref(0) // 上次渲染的内容长度
@@ -496,24 +498,85 @@ const renderLatexInDOM = () => {
   })
 }
 
+// 预加载图片并获取尺寸
+const preloadImage = (src: string): Promise<{ width: number; height: number } | null> => {
+  return new Promise((resolve) => {
+    // 如果已经有尺寸缓存，直接返回
+    if (imageDimensions.has(src)) {
+      resolve(imageDimensions.get(src)!)
+      return
+    }
+
+    const img = new Image()
+    img.onload = () => {
+      const dimensions = { width: img.naturalWidth, height: img.naturalHeight }
+      imageDimensions.set(src, dimensions)
+      resolve(dimensions)
+    }
+    img.onerror = () => {
+      resolve(null)
+    }
+    img.src = src
+  })
+}
+
 // 处理图片（防重复、防闪烁）
 const processImages = (html: string): string => {
   return html.replace(/<img[^>]+src="([^"]+)"[^>]*>/gi, (_match, src) => {
     // 规范化图片URL（移除查询参数中的重复部分，但保留必要的参数）
     const normalizedSrc = src.trim()
 
-    // 检查是否已经渲染过
+    // 检查是否已经渲染过且已加载完成
+    if (renderedImages.has(normalizedSrc) && loadedImages.has(normalizedSrc)) {
+      // 如果已加载完成，直接返回已加载的图片（避免闪烁）
+      const dimensions = imageDimensions.get(normalizedSrc)
+      const style = dimensions
+        ? `display: block; opacity: 1; width: ${dimensions.width}px; height: ${dimensions.height}px; max-width: 100%; object-fit: contain;`
+        : 'display: block; opacity: 1;'
+      return `<img src="${normalizedSrc}" class="streamdown-image" data-rendered="true" data-src="${normalizedSrc}" data-loaded="true" data-skip-load="true" style="${style}" />`
+    }
+
+    // 检查是否已经渲染过但未加载完成
     if (renderedImages.has(normalizedSrc)) {
-      // 如果已渲染，返回一个标记，后续在DOM中会检查并复用已存在的图片
-      return `<img src="${normalizedSrc}" class="streamdown-image" data-rendered="true" data-src="${normalizedSrc}" data-skip-load="true" style="display: block; opacity: 1;" />`
+      // 如果已渲染但未加载完成，返回占位符样式
+      const dimensions = imageDimensions.get(normalizedSrc)
+      const placeholderStyle = dimensions
+        ? `display: block; opacity: 0; width: ${dimensions.width}px; height: ${dimensions.height}px; max-width: 100%; background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%); background-size: 200% 100%; animation: shimmer 1.5s infinite;`
+        : 'display: block; opacity: 0; min-height: 200px; background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%); background-size: 200% 100%; animation: shimmer 1.5s infinite;'
+      return `<img src="${normalizedSrc}" class="streamdown-image" data-rendered="true" data-src="${normalizedSrc}" data-needs-load="true" loading="lazy" style="${placeholderStyle}" />`
     }
 
     // 标记为已渲染
     renderedImages.set(normalizedSrc, true)
     imageCache.add(normalizedSrc)
 
+    // 预加载图片以获取尺寸
+    preloadImage(normalizedSrc).then((dimensions) => {
+      // 尺寸获取后，更新DOM中的图片样式（如果存在）
+      nextTick(() => {
+        const container = document.getElementById('streamdown-container')
+        if (container) {
+          const images = container.querySelectorAll(`img[data-src="${CSS.escape(normalizedSrc)}"]`)
+          images.forEach((img) => {
+            const imgEl = img as HTMLImageElement
+            if (dimensions && !imgEl.complete) {
+              // 设置占位符尺寸
+              imgEl.style.width = `${dimensions.width}px`
+              imgEl.style.height = `${dimensions.height}px`
+              imgEl.style.maxWidth = '100%'
+            }
+          })
+        }
+      })
+    })
+
     // 添加加载处理，防止闪烁
-    return `<img src="${normalizedSrc}" class="streamdown-image" data-src="${normalizedSrc}" data-needs-load="true" loading="lazy" onload="this.style.opacity='1'; this.onload=null;" onerror="this.style.display='none';" style="opacity: 0; transition: opacity 0.3s ease-in-out; display: block;" />`
+    const dimensions = imageDimensions.get(normalizedSrc)
+    const initialStyle = dimensions
+      ? `opacity: 0; width: ${dimensions.width}px; height: ${dimensions.height}px; max-width: 100%; transition: opacity 0.4s ease-in-out; display: block; background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%); background-size: 200% 100%; animation: shimmer 1.5s infinite;`
+      : 'opacity: 0; min-height: 200px; transition: opacity 0.4s ease-in-out; display: block; background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%); background-size: 200% 100%; animation: shimmer 1.5s infinite;'
+
+    return `<img src="${normalizedSrc}" class="streamdown-image" data-src="${normalizedSrc}" data-needs-load="true" loading="lazy" style="${initialStyle}" />`
   })
 }
 
@@ -656,7 +719,36 @@ const handleImageLoading = () => {
       const img = images[0]
       if (!img) return
 
+      // 如果图片已经标记为已加载，直接显示，避免重复处理
+      if (img.getAttribute('data-loaded') === 'true') {
+        img.style.opacity = '1'
+        img.style.animation = 'none'
+        img.style.background = 'transparent'
+        return
+      }
+
       if (img.getAttribute('data-skip-load') === 'true') {
+        // 检查缓存中是否有已加载的图片
+        const src = img.getAttribute('data-src') || img.src
+        if (loadedImages.has(src)) {
+          // 如果缓存中有已加载的图片，直接使用其状态
+          const loadedImg = loadedImages.get(src)!
+          if (loadedImg.complete && loadedImg.naturalHeight !== 0) {
+            // 复制已加载图片的样式和状态
+            img.setAttribute('data-loaded', 'true')
+            img.style.opacity = '1'
+            img.style.animation = 'none'
+            img.style.background = 'transparent'
+            const dimensions = imageDimensions.get(src)
+            if (dimensions) {
+              img.style.width = `${dimensions.width}px`
+              img.style.height = `${dimensions.height}px`
+              img.style.maxWidth = '100%'
+              img.style.objectFit = 'contain'
+            }
+            return
+          }
+        }
         // 检查是否真的需要跳过（DOM中可能没有已加载的图片）
         img.removeAttribute('data-skip-load')
         img.setAttribute('data-needs-load', 'true')
@@ -667,11 +759,36 @@ const handleImageLoading = () => {
       // 优先保留已加载完成的图片
       let keepImg: HTMLImageElement | null = null
 
-      // 首先查找已加载完成的图片
+      // 首先查找已加载完成的图片（优先选择已标记为已加载的）
       for (const img of images) {
-        if (img && img.complete && img.naturalHeight !== 0) {
+        if (img && img.getAttribute('data-loaded') === 'true') {
           keepImg = img
           break
+        }
+      }
+
+      // 如果没有已标记的，查找已加载完成的图片
+      if (!keepImg) {
+        for (const img of images) {
+          if (img && img.complete && img.naturalHeight !== 0) {
+            keepImg = img
+            break
+          }
+        }
+      }
+
+      // 如果缓存中有已加载的图片，优先使用缓存中的信息
+      const src = images[0]?.getAttribute('data-src') || images[0]?.src
+      if (src && loadedImages.has(src)) {
+        const cachedImg = loadedImages.get(src)!
+        if (cachedImg.complete && cachedImg.naturalHeight !== 0) {
+          // 找到对应的DOM元素
+          for (const img of images) {
+            if (img && img === cachedImg) {
+              keepImg = img
+              break
+            }
+          }
         }
       }
 
@@ -713,19 +830,71 @@ const handleImageLoading = () => {
 const processSingleImage = (imgElement: HTMLImageElement) => {
   const src = imgElement.getAttribute('data-src') || imgElement.src
 
+  // 如果图片已经标记为已加载，直接显示
+  if (imgElement.getAttribute('data-loaded') === 'true') {
+    imgElement.style.opacity = '1'
+    imgElement.style.animation = 'none'
+    imgElement.style.background = 'transparent'
+    return
+  }
+
+  // 如果图片已经加载完成
+  if (imgElement.complete && imgElement.naturalHeight !== 0) {
+    // 保存已加载的图片引用
+    loadedImages.set(src, imgElement)
+    imgElement.setAttribute('data-loaded', 'true')
+
+    // 移除占位符样式，显示图片
+    imgElement.style.opacity = '1'
+    imgElement.style.animation = 'none'
+    imgElement.style.background = 'transparent'
+
+    // 确保尺寸正确
+    const dimensions = imageDimensions.get(src)
+    if (dimensions) {
+      imgElement.style.width = `${dimensions.width}px`
+      imgElement.style.height = `${dimensions.height}px`
+      imgElement.style.maxWidth = '100%'
+      imgElement.style.objectFit = 'contain'
+    }
+
+    // 移除标记
+    imgElement.removeAttribute('data-needs-load')
+    imgElement.removeAttribute('data-skip-load')
+    return
+  }
+
   // 移除标记
   imgElement.removeAttribute('data-needs-load')
   imgElement.removeAttribute('data-skip-load')
 
-  // 如果图片已经加载完成
-  if (imgElement.complete && imgElement.naturalHeight !== 0) {
-    imgElement.style.opacity = '1'
-    return
-  }
-
   // 添加加载事件监听
   imgElement.onload = () => {
-    imgElement.style.opacity = '1'
+    // 保存已加载的图片引用
+    loadedImages.set(src, imgElement)
+    imgElement.setAttribute('data-loaded', 'true')
+
+    // 使用 requestAnimationFrame 确保平滑过渡
+    requestAnimationFrame(() => {
+      // 移除占位符样式
+      imgElement.style.animation = 'none'
+      imgElement.style.background = 'transparent'
+
+      // 确保尺寸正确
+      const dimensions = imageDimensions.get(src)
+      if (dimensions) {
+        imgElement.style.width = `${dimensions.width}px`
+        imgElement.style.height = `${dimensions.height}px`
+        imgElement.style.maxWidth = '100%'
+        imgElement.style.objectFit = 'contain'
+      }
+
+      // 平滑显示图片
+      requestAnimationFrame(() => {
+        imgElement.style.opacity = '1'
+      })
+    })
+
     imgElement.onload = null
 
     // 图片加载完成后，移除DOM中其他相同src的重复图片（双重保险）
@@ -746,7 +915,11 @@ const processSingleImage = (imgElement: HTMLImageElement) => {
   }
 
   imgElement.onerror = () => {
-    imgElement.style.display = 'none'
+    // 加载失败时，移除占位符样式
+    imgElement.style.animation = 'none'
+    imgElement.style.background = '#f5f5f5'
+    imgElement.style.opacity = '0.5'
+    imgElement.style.display = 'block'
     imgElement.onerror = null
   }
 }
@@ -876,6 +1049,8 @@ onUnmounted(() => {
   }
   imageCache.clear()
   renderedImages.clear()
+  loadedImages.clear()
+  imageDimensions.clear()
   renderedLatexSet.clear()
   highlightedCodeBlocks.clear()
   codeBlocksWithCopy.clear()
@@ -1093,10 +1268,52 @@ onMounted(() => {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
   display: block;
   /* 减少图片加载时的布局抖动 */
-  contain: layout style;
-  /* 为图片预留空间，避免加载时布局跳动 */
-  min-height: 100px;
-  background-color: #f5f5f5;
+  contain: layout style paint;
+  /* 优化渲染性能 */
+  will-change: opacity;
+  /* 确保图片平滑显示 */
+  backface-visibility: hidden;
+  transform: translateZ(0);
+  /* 防止图片闪烁 */
+  image-rendering: -webkit-optimize-contrast;
+  image-rendering: crisp-edges;
+}
+
+/* 图片占位符闪烁动画 */
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+/* 图片加载中的占位符样式 */
+:deep(.streamdown-image[data-needs-load="true"]) {
+  position: relative;
+  overflow: hidden;
+}
+
+:deep(.streamdown-image[data-needs-load="true"]::before) {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+  z-index: 1;
+}
+
+/* 图片加载完成后的样式 */
+:deep(.streamdown-image[data-loaded="true"]) {
+  opacity: 1;
+  animation: none;
+  background: transparent;
 }
 
 /* LaTeX公式样式 */
