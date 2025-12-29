@@ -137,14 +137,63 @@ const renderMarkdown = () => {
 // 处理LaTeX公式（在HTML字符串中）
 const renderLatex = (html: string): string => {
   // 处理块级公式 $$...$$
+  // 使用非贪婪匹配，支持多行公式
   html = html.replace(/\$\$([\s\S]*?)\$\$/g, (match, formula) => {
+    // 如果已经包含katex，说明已经渲染过
+    if (match.includes('katex')) {
+      return match
+    }
     try {
-      return katex.renderToString(formula.trim(), {
+      // 清理公式内容：移除HTML标签，解码HTML实体，恢复换行
+      let cleanFormula = formula
+        .replace(/<br\s*\/?>/gi, '\n')           // 将<br>转换为换行
+        .replace(/<\/?[^>]+>/g, '')             // 移除所有HTML标签
+        // 解码HTML实体（必须在处理反斜杠之前）
+        .replace(/&#39;/g, "'")                  // 将&#39;转换为单引号
+        .replace(/&#x27;/g, "'")                 // 将&#x27;转换为单引号
+        .replace(/&quot;/g, '"')                  // 将&quot;转换为双引号
+        .replace(/&nbsp;/g, ' ')                 // 将&nbsp;转换为空格
+        .replace(/&lt;/g, '<')                   // 将&lt;转换为<
+        .replace(/&gt;/g, '>')                   // 将&gt;转换为>
+        .replace(/&amp;/g, '&')                  // 将&amp;转换为&（必须在最后）
+
+      // 恢复LaTeX换行符：marked可能将 \\ 转换成 \ 或 \ 
+      // 关键：需要将单独的 \ 恢复成 \\（用于LaTeX换行）
+      // 但要注意不要将其他转义字符（如 \theta, \cos, \sin）也转换
+      // 策略：在特定上下文中恢复 \\，比如在 & 后面，或者在行尾
+      // 1. 在 & 后面的 \ 通常是换行符（矩阵行分隔符）
+      cleanFormula = cleanFormula.replace(/&\s*\\\s+/g, '&\\\\')
+      // 2. 在数字或变量后的 \ 通常是换行符（如 0 \ 或 x \）
+      cleanFormula = cleanFormula.replace(/([0-9xyz]'?)\s*\\\s+/g, '$1\\\\')
+      // 3. 在 \end{...} 前的 \ 通常是换行符（但要注意不要匹配 \end 本身）
+      cleanFormula = cleanFormula.replace(/([^\\])\s*\\\s*\\end\{/g, '$1\\\\\\end{')
+      // 4. 在 \begin{...} 后的 \ 通常是换行符
+      cleanFormula = cleanFormula.replace(/\\begin\{[^}]+\}\s*\\\s+/g, (match: string) => match.replace(/\s*\\\s+$/, '\\\\'))
+      // 5. 通用的：空格+反斜杠+空格 通常是换行符（但要排除 LaTeX 命令）
+      // 先处理特殊情况，再处理通用情况
+      cleanFormula = cleanFormula.replace(/\s+\\\s+/g, (match: string, offset: number, str: string) => {
+        // 检查前后是否是 LaTeX 命令的一部分
+        const before = str.substring(Math.max(0, offset - 10), offset)
+        const after = str.substring(offset + match.length, offset + match.length + 10)
+        // 如果是 LaTeX 命令（如 \begin, \end, \cos, \sin, \theta），不转换
+        if (/[a-zA-Z]\\$/.test(before) || /^\\[a-zA-Z]/.test(after)) {
+          return match // 保持原样
+        }
+        return '\\\\' // 转换为换行符
+      })
+      // 6. 行尾的反斜杠通常是换行符
+      cleanFormula = cleanFormula.replace(/\\\s*$/gm, '\\\\')
+
+      cleanFormula = cleanFormula.trim()
+
+      if (!cleanFormula) return match
+
+      return katex.renderToString(cleanFormula, {
         displayMode: true,
         throwOnError: false
       })
     } catch (error) {
-      console.warn('LaTeX公式渲染失败:', formula, error)
+      console.warn('LaTeX块级公式渲染失败:', formula, error)
       return match // 渲染失败时返回原文本
     }
   })
@@ -156,7 +205,22 @@ const renderLatex = (html: string): string => {
       return match
     }
     try {
-      return katex.renderToString(formula.trim(), {
+      // 清理公式内容
+      let cleanFormula = formula
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/<\/?[^>]+>/g, '')              // 移除所有HTML标签
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&#39;/g, "'")
+        .replace(/&#x27;/g, "'")
+        .replace(/&quot;/g, '"')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .trim()
+
+      if (!cleanFormula) return match
+
+      return katex.renderToString(cleanFormula, {
         displayMode: false,
         throwOnError: false
       })
@@ -177,7 +241,7 @@ const renderLatexInDOM = () => {
   if (!container) return
 
   // 查找所有未渲染的LaTeX公式
-  const latexBlocks = container.querySelectorAll('p, div, li')
+  const latexBlocks = container.querySelectorAll('p, div, li, h1, h2, h3, h4, h5, h6')
   latexBlocks.forEach((block) => {
     // 如果已经包含katex元素，跳过
     if (block.querySelector('.katex')) {
@@ -197,7 +261,40 @@ const renderLatexInDOM = () => {
     // 处理块级公式 $$...$$
     const blockFormulaRegex = /\$\$([\s\S]*?)\$\$/g
     updatedHtml = updatedHtml.replace(blockFormulaRegex, (match, formula) => {
-      const formulaKey = `block:${formula.trim()}`
+      // 如果已经包含katex，说明已经渲染过
+      if (match.includes('katex')) {
+        return match
+      }
+
+      // 清理公式内容
+      let cleanFormula = formula
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/?[^>]+>/g, '')              // 移除所有HTML标签
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&#39;/g, "'")
+        .replace(/&#x27;/g, "'")
+        .replace(/&quot;/g, '"')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+
+      // 恢复LaTeX换行符（与 renderLatex 函数中的逻辑保持一致）
+      cleanFormula = cleanFormula.replace(/&\s*\\\s+/g, '&\\\\')
+      cleanFormula = cleanFormula.replace(/([0-9xyz]'?)\s*\\\s+/g, '$1\\\\')
+      cleanFormula = cleanFormula.replace(/([^\\])\s*\\\s*\\end\{/g, '$1\\\\\\end{')
+      cleanFormula = cleanFormula.replace(/\\begin\{[^}]+\}\s*\\\s+/g, (match: string) => match.replace(/\s*\\\s+$/, '\\\\'))
+      cleanFormula = cleanFormula.replace(/\s+\\\s+/g, (match: string, offset: number, str: string) => {
+        const before = str.substring(Math.max(0, offset - 10), offset)
+        const after = str.substring(offset + match.length, offset + match.length + 10)
+        if (/[a-zA-Z]\\$/.test(before) || /^\\[a-zA-Z]/.test(after)) {
+          return match
+        }
+        return '\\\\'
+      })
+      cleanFormula = cleanFormula.replace(/\\\s*$/gm, '\\\\')
+      cleanFormula = cleanFormula.trim()
+
+      const formulaKey = `block:${cleanFormula}`
       // 如果已经渲染过，跳过
       if (renderedLatexSet.has(formulaKey)) {
         return match
@@ -205,11 +302,12 @@ const renderLatexInDOM = () => {
 
       try {
         renderedLatexSet.add(formulaKey)
-        return katex.renderToString(formula.trim(), {
+        return katex.renderToString(cleanFormula, {
           displayMode: true,
           throwOnError: false
         })
       } catch (error) {
+        console.warn('LaTeX块级公式DOM渲染失败:', cleanFormula, error)
         return match
       }
     })
@@ -232,18 +330,28 @@ const renderLatexInDOM = () => {
         return match // 跳过，可能是块级公式的一部分
       }
 
-      const formulaKey = `inline:${formula.trim()}`
+      // 清理公式内容
+      let cleanFormula = formula
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .trim()
+
+      const formulaKey = `inline:${cleanFormula}`
       if (renderedLatexSet.has(formulaKey)) {
         return match
       }
 
       try {
         renderedLatexSet.add(formulaKey)
-        return katex.renderToString(formula.trim(), {
+        return katex.renderToString(cleanFormula, {
           displayMode: false,
           throwOnError: false
         })
       } catch (error) {
+        console.warn('LaTeX行内公式DOM渲染失败:', cleanFormula, error)
         return match
       }
     })
