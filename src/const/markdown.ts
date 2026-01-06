@@ -1,0 +1,186 @@
+export const defaultMarkdown = `
+# 前端开发中的数学与可视化应用
+  
+  ## 引言
+  
+  在现代Web开发中，数学算法和数据可视化扮演着越来越重要的角色。本文将探讨如何在Vue.js应用中实现复杂的数学计算和图表渲染。
+  
+  ## 一、贝塞尔曲线的实现
+  
+  贝塞尔曲线广泛应用于动画和路径绘制中。其数学表达式为：
+
+  $$B(t) = \sum_{i=0}^{n} \binom{n}{i}(1-t)^{n-i}t^i P_i, \quad t \in [0,1]$$
+  
+  其中 $P_i$ 是控制点，$\\binom{n}{i}$ 是二项式系数。
+  
+  ### 1.1 HTML Canvas实现
+  
+  \`\`\`html
+  <template>
+    <div class="canvas-container">
+      <canvas ref="canvas" width="800" height="600"></canvas>
+      <button @click="drawBezier">绘制曲线</button>
+    </div>
+  </template>
+  \`\`\`
+  
+  ### 1.2 Vue组件代码
+  
+  \`\`\`javascript
+  export default {
+    name: 'BezierCurve',
+    data() {
+      return {
+        points: [
+          { x: 50, y: 300 },
+          { x: 200, y: 100 },
+          { x: 600, y: 500 },
+          { x: 750, y: 300 }
+        ]
+      }
+    },
+    methods: {
+      drawBezier() {
+        const ctx = this.$refs.canvas.getContext('2d')
+        ctx.clearRect(0, 0, 800, 600)
+        
+        ctx.beginPath()
+        ctx.moveTo(this.points[0].x, this.points[0].y)
+        ctx.bezierCurveTo(
+          this.points[1].x, this.points[1].y,
+          this.points[2].x, this.points[2].y,
+          this.points[3].x, this.points[3].y
+        )
+        ctx.strokeStyle = '#4CAF50'
+        ctx.lineWidth = 3
+        ctx.stroke()
+      }
+    }
+  }
+  \`\`\`
+  
+  ## 二、傅里叶变换与信号处理
+  
+  在音频可视化中，傅里叶变换是核心算法：
+  
+  $$F(\\omega) = \\int_{-\\infty}^{\\infty} f(t)e^{-i\\omega t}dt$$
+  
+  离散形式为：
+  
+  $$X_k = \\sum_{n=0}^{N-1} x_n \\cdot e^{-\\frac{2\\pi i}{N}kn}$$
+  
+  ### 2.1 Python后端处理
+  
+  \`\`\`python
+  import numpy as np
+  from scipy.fft import fft, fftfreq
+  
+  def analyze_audio(samples, sample_rate):
+      """音频频谱分析"""
+      N = len(samples)
+      yf = fft(samples)
+      xf = fftfreq(N, 1 / sample_rate)
+      
+      # 计算功率谱密度
+      power = np.abs(yf[:N//2]) ** 2
+      
+      return {
+          'frequencies': xf[:N//2].tolist(),
+          'magnitudes': power.tolist()
+      }
+  \`\`\`
+  
+  ![音频波形示例](https://images.unsplash.com/photo-1511379938547-c1f69419868d?w=800&q=80)
+  
+  ## 三、CSS动画与性能优化
+  
+  ### 3.1 样式定义
+  
+  \`\`\`css
+  .canvas-container {
+    position: relative;
+    width: 100%;
+    max-width: 800px;
+    margin: 20px auto;
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  
+  canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  }
+  
+  @keyframes pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.05); }
+  }
+  
+  button {
+    animation: pulse 2s infinite;
+    padding: 12px 24px;
+    background: #4CAF50;
+    color: white;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.3s ease;
+  }
+  \`\`\`
+  
+  ![渐变背景效果](https://images.unsplash.com/photo-1557683316-973673baf926?w=800&q=80)
+  ![渐变背景效果](https://images.unsplash.com/photo-1557683316-973673baf926?w=800&q=80)
+  ![渐变背景效果](https://images.unsplash.com/photo-1557683316-973673baf926?w=800&q=80)
+  
+  ## 四、数据配置
+  
+  ### 4.1 JSON配置文件
+  
+  \`\`\`json
+  {
+    "chartConfig": {
+      "type": "line",
+      "dimensions": {
+        "width": 800,
+        "height": 400
+      },
+      "data": {
+        "labels": ["Jan", "Feb", "Mar", "Apr", "May"],
+        "datasets": [{
+          "label": "Sales",
+          "data": [65, 59, 80, 81, 56],
+          "backgroundColor": "rgba(75, 192, 192, 0.2)",
+          "borderColor": "rgba(75, 192, 192, 1)"
+        }]
+      },
+      "options": {
+        "responsive": true,
+        "maintainAspectRatio": false
+      }
+    }
+  }
+  \`\`\`
+  
+  ## 五、矩阵变换
+  
+  在3D图形中，变换矩阵至关重要：
+  
+  $$M = \\begin{bmatrix} 
+  \\cos\\theta & -\\sin\\theta & 0 \\\\
+  \\sin\\theta & \\cos\\theta & 0 \\\\
+  0 & 0 & 1
+  \\end{bmatrix}$$
+  
+  复合变换的齐次坐标表示：
+  
+  $$\\begin{bmatrix} x' \\\\ y' \\\\ 1 \\end{bmatrix} = \\begin{bmatrix} s_x & 0 & t_x \\\\ 0 & s_y & t_y \\\\ 0 & 0 & 1 \\end{bmatrix} \\begin{bmatrix} x \\\\ y \\\\ 1 \\end{bmatrix}$$
+  
+  ![3D变换示例](https://images.unsplash.com/photo-1635070041078-e363dbe005cb?w=800&q=80)
+  
+  ## 结语
+  
+  通过结合数学原理与现代前端技术，我们可以创建出既美观又高效的Web应用。Vue.js的响应式系统使得这些复杂计算的结果能够实时反映到用户界面上。
+  `;

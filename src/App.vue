@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import StreamDown from './components/StreamDown.vue'
-
+import StreamDownMarkstream from './components/StreamDownMarkstream.vue'
+import defaultMarkdown from './const/markdown'
+// 渲染方式：'custom' 使用自定义组件，'markstream' 使用 markstream-vue 库
+const renderMode = ref<'custom' | 'markstream'>('custom')
 // 测试用的Markdown内容（来自题目示例）
 const sampleMarkdown = ref(`# 前端开发中的数学与可视化应用
   
@@ -12,8 +15,8 @@ const sampleMarkdown = ref(`# 前端开发中的数学与可视化应用
   ## 一、贝塞尔曲线的实现
   
   贝塞尔曲线广泛应用于动画和路径绘制中。其数学表达式为：
-  
-  $$B(t) = \\sum_{i=0}^{n} \\binom{n}{i}(1-t)^{n-i}t^i P_i, \\quad t \\in [0,1]$$
+
+  $$B(t) = \sum_{i=0}^{n} \binom{n}{i}(1-t)^{n-i}t^i P_i, \quad t \in [0,1]$$
   
   其中 $P_i$ 是控制点，$\\binom{n}{i}$ 是二项式系数。
   
@@ -190,47 +193,78 @@ const sampleMarkdown = ref(`# 前端开发中的数学与可视化应用
 
 const streaming = ref(false)
 const streamContent = ref('')
+// 流式渲染配置
+const streamSpeed = ref(3) // 每次渲染的字符数
+const streamInterval = ref(10) // 渲染间隔（毫秒）
 
-// 开始流式渲染
-const startStreaming = () => {
-  streaming.value = true
-  streamContent.value = ''
+// 流式渲染定时器
+let streamTimer: number | null = null
 
-  // 模拟流式输出
-  let index = 0
-  const content = sampleMarkdown.value
-
-  const stream = () => {
-    if (index < content.length) {
-      // 每次增加一定数量的字符
-      const chunkSize = Math.floor(Math.random() * 6) + 3 // 3-8个字符
-      streamContent.value = content.substring(0, index + chunkSize)
-      index += chunkSize
-
-      if (index >= content.length) {
-        streaming.value = false
-      } else {
-        setTimeout(stream, 10) // 每10ms输出一次
-      }
-    } else {
-      streaming.value = false
-    }
+// 流式渲染函数
+function startStreamRender() {
+  if (streaming.value) {
+    // 如果正在流式渲染，停止它
+    stopStreamRender()
+    return
   }
 
-  stream()
+  // 重置流式内容
+  // streamContent.value = ''
+  streaming.value = true
+  let currentIndex = 0
+  const fullText = sampleMarkdown.value
+
+  const streamStep = () => {
+    if (currentIndex >= fullText.length) {
+      // 完成流式渲染
+      stopStreamRender()
+      return
+    }
+    console.log('streamContent', streamContent.value)
+    // 每次截取指定数量的字符
+    const nextIndex = Math.min(currentIndex + streamSpeed.value, fullText.length)
+    streamContent.value = fullText.slice(0, nextIndex)
+    currentIndex = nextIndex
+
+    // 继续下一次渲染，使用用户设置的时间间隔
+    streamTimer = window.setTimeout(streamStep, streamInterval.value)
+  }
+
+  streamStep()
+}
+
+function stopStreamRender() {
+  if (streamTimer !== null) {
+    clearTimeout(streamTimer)
+    streamTimer = null
+  }
+  streaming.value = false
+  // 确保显示完整内容
+  // if (streamContent.value && streamContent.value !== sampleMarkdown.value) {
+  //   streamContent.value = sampleMarkdown.value
+  // }
 }
 
 // 重置
 const reset = () => {
-  streaming.value = false
+  stopStreamRender()
   streamContent.value = ''
+}
+const toSwitch = (mode: 'custom' | 'markstream') => {
+  renderMode.value = mode
+  reset()
 }
 
 onMounted(() => {
   // 自动开始流式渲染演示
   setTimeout(() => {
-    startStreaming()
+    // startStreamRender()
   }, 500)
+})
+
+onBeforeUnmount(() => {
+  // 组件卸载前清理定时器
+  stopStreamRender()
 })
 </script>
 
@@ -238,16 +272,27 @@ onMounted(() => {
   <div class="app-container">
     <div class="controls">
       <h1>Markdown流式渲染组件演示</h1>
-      <div class="button-group">
-        <button @click="startStreaming" :disabled="streaming">
-          {{ streaming ? '流式输出中...' : '开始流式渲染' }}
+      <div class="render-mode-selector">
+        <label>渲染方式：</label>
+        <button @click="toSwitch('custom')" :class="{ active: renderMode === 'custom' }" :disabled="streaming">
+          自定义组件
         </button>
-        <button @click="reset" :disabled="streaming">重置</button>
+        <button @click="toSwitch('markstream')" :class="{ active: renderMode === 'markstream' }" :disabled="streaming">
+          Markstream-Vue
+        </button>
+      </div>
+      <div class="button-group">
+        <button @click="startStreamRender">
+          {{ streaming ? '停止流式渲染' : '开始流式渲染' }}
+        </button>
+        <button @click="reset" :disabled="streamContent.length === 0">重置</button>
       </div>
     </div>
-
     <div class="content-wrapper">
-      <StreamDown :stream-content="streamContent" :streaming="streaming" :speed="10" />
+      <StreamDown v-if="renderMode === 'custom'" :key="`custom-${renderMode}`" :stream-content="streamContent"
+        :streaming="streaming" :speed="10" />
+      <StreamDownMarkstream v-else :key="`markstream-${renderMode}`" :stream-content="streamContent"
+        :streaming="streaming" />
     </div>
   </div>
 </template>
@@ -269,6 +314,48 @@ onMounted(() => {
   margin: 0 0 20px 0;
   font-size: 24px;
   color: #333;
+}
+
+.render-mode-selector {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 15px;
+  padding: 10px;
+  background: #f8f9fa;
+  border-radius: 4px;
+}
+
+.render-mode-selector label {
+  font-weight: 500;
+  color: #333;
+}
+
+.render-mode-selector button {
+  padding: 8px 16px;
+  background: white;
+  color: #0366d6;
+  border: 1px solid #0366d6;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  transition: all 0.3s;
+}
+
+.render-mode-selector button:hover:not(:disabled) {
+  background: #f0f7ff;
+}
+
+.render-mode-selector button.active {
+  background: #0366d6;
+  color: white;
+}
+
+.render-mode-selector button:disabled {
+  background: #e9ecef;
+  color: #6c757d;
+  border-color: #dee2e6;
+  cursor: not-allowed;
 }
 
 .button-group {
