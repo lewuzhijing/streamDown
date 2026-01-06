@@ -11,9 +11,15 @@
   "dependencies": {
     "highlight.js": "^11.11.1",
     "katex": "^0.16.27",
+    "markdown-it": "^14.1.0",
     "marked": "^17.0.1",
     "marked-highlight": "^2.2.3",
+    "markstream-vue": "^0.0.4",
     "monaco-editor": "^0.55.1",
+    "shiki": "^3.20.0",
+    "stream-markdown": "^0.0.11",
+    "stream-markdown-parser": "^0.0.56",
+    "stream-monaco": "^0.0.8",
     "vue": "^3.5.24"
   },
   "devDependencies": {
