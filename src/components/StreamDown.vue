@@ -111,12 +111,15 @@ function convertParsedNodeToMarkdownNode(parsedNode: ParsedNode, index: number, 
       } as MarkdownNode
 
     case 'image':
+      const imageSrc = (parsedNode as any).src || ''
+      const imageAlt = (parsedNode as any).alt || ''
+      const imageTitle = (parsedNode as any).title
       return {
         ...base,
         type: 'image',
-        src: (parsedNode as any).src || '',
-        alt: (parsedNode as any).alt || '',
-        title: (parsedNode as any).title,
+        src: imageSrc,
+        alt: imageAlt,
+        title: imageTitle,
       } as MarkdownNode
 
     case 'list':
@@ -191,13 +194,15 @@ const parseContent = (content: string, final: boolean = false) => {
     const converted: MarkdownNode[] = []
     let currentIndex = 0
     for (const node of parsed) {
-      // 如果段落节点包含 math_inline 子节点，需要展开为多个节点
+      // 如果段落节点包含 math_inline 或 image 子节点，需要展开为多个节点
       if (node.type === 'paragraph' && (node as any).children) {
         const paragraphChildren = (node as any).children || []
+        const imageChildren = paragraphChildren.filter((child: any) => child.type === 'image')
         const mathChildren = paragraphChildren.filter((child: any) => child.type === 'math_inline' || child.type === 'math_block')
+        const hasSpecialChildren = mathChildren.length > 0 || imageChildren.length > 0
         
-        if (mathChildren.length > 0) {
-          // 展开段落：将文本和数学公式分离为独立节点
+        if (hasSpecialChildren) {
+          // 展开段落：将文本、数学公式和图片分离为独立节点
           const expandedNodes: MarkdownNode[] = []
           let textAccumulator = ''
           
@@ -221,6 +226,20 @@ const parseContent = (content: string, final: boolean = false) => {
                 raw: child.raw || childFormula,
                 loading: child.loading ?? props.streaming,
               } as MarkdownNode)
+            } else if (child.type === 'image') {
+              // 如果有累积的文本，先添加文本节点
+              if (textAccumulator.trim()) {
+                expandedNodes.push({
+                  type: 'text',
+                  index: currentIndex++,
+                  content: textAccumulator,
+                } as MarkdownNode)
+                textAccumulator = ''
+              }
+              // 添加图片节点
+              const imageNode = convertParsedNodeToMarkdownNode(child, currentIndex, props.streaming)
+              expandedNodes.push(imageNode)
+              currentIndex++
             } else {
               // 累积文本内容
               const childText = child.content || child.text || child.raw || ''

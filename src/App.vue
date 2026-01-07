@@ -7,7 +7,7 @@ import defaultMarkdown from './const/markdown'
 const renderMode = ref<'custom' | 'markstream'>('custom')
 // 测试用的Markdown内容（来自题目示例）
 const sampleMarkdown = ref(`# 前端开发中的数学与可视化应用
-  
+
   ## 引言
   
   在现代Web开发中，数学算法和数据可视化扮演着越来越重要的角色。本文将探讨如何在Vue.js应用中实现复杂的数学计算和图表渲染。
@@ -195,7 +195,7 @@ const streaming = ref(false)
 const streamContent = ref('')
 // 流式渲染配置
 const streamSpeed = ref(3) // 每次渲染的字符数
-const streamInterval = ref(10) // 渲染间隔（毫秒）
+const streamInterval = ref(110) // 渲染间隔（毫秒）
 
 // 流式渲染定时器
 let streamTimer: number | null = null
