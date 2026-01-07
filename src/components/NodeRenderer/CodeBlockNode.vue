@@ -22,14 +22,20 @@ const {
   appendCode,
   cleanupEditor,
   getEditorView,
+  getCode,
+  setTheme,
 } = useMonaco({
   themes: ['vitesse-dark', 'vitesse-light'],
+  theme: 'vitesse-dark',
   languages: ['javascript', 'typescript', 'python', 'html', 'css', 'json', 'markdown', 'shell', 'yaml', 'plaintext'],
   readOnly: true,
   MAX_HEIGHT: 600,
   minimap: { enabled: false },
-  lineNumbers: 'off',
+  lineNumbers: 'on', // 或其他模式
+  lineNumbersMinChars: 3, // 行号最小字符宽度
+  selectOnLineNumbers: true, // 点击行号时选择对应行
   wordWrap: 'on',
+  wrappingIndent: 'same',
   // 流式更新优化配置
   updateThrottleMs: 50, // 50ms 节流，减少高频更新
   revealDebounceMs: 75, // 75ms 防抖，减少滚动频率
@@ -57,10 +63,18 @@ const getLanguageId = (language?: string): string => {
   return langMap[language.toLowerCase()] || language.toLowerCase()
 }
 
+// 设置元素文本选择样式的辅助函数
+const setTextSelectionStyle = (element: HTMLElement) => {
+  element.style.userSelect = 'text'
+  element.style.webkitUserSelect = 'text'
+  element.style.setProperty('-moz-user-select', 'text')
+  element.style.setProperty('-ms-user-select', 'text')
+  element.style.setProperty('pointer-events', 'auto')
+}
+
 // 初始化 Monaco 编辑器
 const initEditor = async () => {
   if (!editorContainer.value || isInitializing.value) return
-  
   isInitializing.value = true
   editorError.value = false
 
@@ -69,6 +83,45 @@ const initEditor = async () => {
     const language = getLanguageId(props.node.language)
     
     await createEditor(editorContainer.value, codeContent, language)
+    setTheme('vitesse-dark')
+    
+    // 启用文本选择：为 view-line 元素设置样式
+    const monacoEditor = editorContainer.value?.querySelector('.monaco-editor')
+    if (!monacoEditor) return
+    
+    // 处理 view-overlays，让点击穿透
+    const viewOverlays = monacoEditor.querySelector('.view-overlays')
+    if (viewOverlays) {
+      (viewOverlays as HTMLElement).style.pointerEvents = 'none'
+    }
+    
+    // 设置 view-line 文本选择样式的函数
+    const setupViewLineSelection = () => {
+      const viewLines = monacoEditor.querySelector('.view-lines')
+      if (!viewLines) return
+      
+      const viewLineElements = viewLines.querySelectorAll('.view-line')
+      viewLineElements.forEach((line) => {
+        setTextSelectionStyle(line as HTMLElement)
+        // 为 view-line 内的 span 元素设置样式
+        line.querySelectorAll('span').forEach((span) => {
+          setTextSelectionStyle(span as HTMLElement)
+        })
+      })
+    }
+    
+    // 立即设置一次
+    setupViewLineSelection()
+    
+    // 使用 MutationObserver 监听新的 view-line 元素（流式更新时）
+    const viewLines = monacoEditor.querySelector('.view-lines')
+    if (viewLines) {
+      const lineObserver = new MutationObserver(setupViewLineSelection)
+      lineObserver.observe(viewLines, {
+        childList: true,
+        subtree: true
+      })
+    }
   } catch (error) {
     console.error('Monaco 编辑器初始化失败:', error)
     editorError.value = true
@@ -77,11 +130,19 @@ const initEditor = async () => {
   }
 }
 
-// 复制功能
+// 获取要复制的代码文本
+const getCodeToCopy = (): string => {
+  const codeResult = getCode()
+  return typeof codeResult === 'string' ? codeResult : (props.node.code || '')
+}
+
+// 复制功能 - 使用 stream-monaco 的 getCode() 方法
 const copy = async () => {
+  const codeToCopy = getCodeToCopy()
+  
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      await navigator.clipboard.writeText(props.node.code || '')
+      await navigator.clipboard.writeText(codeToCopy)
       copyText.value = true
       setTimeout(() => {
         copyText.value = false
@@ -91,7 +152,7 @@ const copy = async () => {
     console.error('复制失败:', err)
     // 降级方案
     const textarea = document.createElement('textarea')
-    textarea.value = props.node.code || ''
+    textarea.value = codeToCopy
     textarea.style.position = 'fixed'
     textarea.style.opacity = '0'
     textarea.style.pointerEvents = 'none'
@@ -192,8 +253,6 @@ onUnmounted(() => {
   margin: 1em 0;
   border-radius: 6px;
   overflow: hidden;
-  background: #f6f8fa;
-  border: 1px solid #e1e4e8;
 }
 
 .code-block-header {
@@ -201,37 +260,46 @@ onUnmounted(() => {
   justify-content: space-between;
   align-items: center;
   padding: 8px 12px;
-  background: #f6f8fa;
-  border-bottom: 1px solid #e1e4e8;
   font-size: 12px;
+  background-color: #252526; /* vitesse-dark 头部背景色 */
+  border-bottom: 1px solid #3c3c3c; /* vitesse-dark 边框颜色 */
 }
 
 .code-language {
-  color: #6a737d;
   font-weight: 500;
   text-transform: uppercase;
+  color: #858585; /* vitesse-dark 次要文本颜色 */
 }
 
 .copy-btn {
-  padding: 4px 8px;
-  background: #0366d6;
-  color: white;
-  border: none;
-  border-radius: 4px;
+  padding: 4px 12px;
+  background: transparent; /* 透明背景，更符合 vitesse-dark 风格 */
+  color: #cccccc; /* vitesse-dark 按钮文字颜色 */
+  border: 1px solid #3c3c3c; /* vitesse-dark 边框颜色 */
+  border-radius: 3px;
   font-size: 12px;
+  font-weight: 400;
   cursor: pointer;
-  transition: background 0.2s;
+  transition: all 0.2s ease;
+  outline: none;
 }
 
 .copy-btn:hover {
-  background: #0256c2;
+  background: #2a2d2e; /* 悬停时浅灰色背景 */
+  border-color: #3c3c3c;
+  color: #ffffff; /* 悬停时文字更亮 */
+}
+
+.copy-btn:active {
+  background: #1e1e1e; /* 按下时更深的背景 */
+  border-color: #007acc; /* 按下时显示主题蓝色 */
 }
 
 .code-block-editor {
   width: 100%;
   min-height: 100px;
   /* 确保代码块可以正常显示 */
-  contain: layout style;
+  contain: layout;
   /* 防止布局抖动 */
   will-change: contents;
   /* 确保文本可以选中和复制 */
@@ -246,7 +314,6 @@ onUnmounted(() => {
   min-height: 100px;
   padding: 16px;
   margin: 0;
-  background: #f6f8fa;
   border-radius: 0 0 6px 6px;
   overflow-x: auto;
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
@@ -271,16 +338,24 @@ onUnmounted(() => {
   color: inherit;
 }
 
-/* Monaco 编辑器样式覆盖 */
+/* Monaco 编辑器样式覆盖 - 仅保留文本选择相关样式 */
 :deep(.monaco-editor) {
-  background: #f6f8fa !important;
+  /* 强制启用文本选择 */
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  -moz-user-select: text !important;
+  -ms-user-select: text !important;
 }
 
-:deep(.monaco-editor .margin) {
-  background: #f6f8fa !important;
-}
-
-:deep(.monaco-editor .monaco-editor-background) {
-  background: #f6f8fa !important;
+/* 强制启用 Monaco 编辑器内部所有元素的文本选择 */
+:deep(.monaco-editor *),
+:deep(.monaco-editor .view-lines),
+:deep(.monaco-editor .view-line),
+:deep(.monaco-editor .view-line span) {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  -moz-user-select: text !important;
+  -ms-user-select: text !important;
+  cursor: text !important;
 }
 </style>

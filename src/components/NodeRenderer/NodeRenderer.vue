@@ -50,6 +50,9 @@ let rafId: number | null = null
 let adaptiveBatchSize = ref(batchConfig.value.initialRenderBatchSize)
 let isBatchRendering = false // 防止重复触发批次渲染
 let lastNodesLength = 0 // 记录上次的节点数量
+let selectionDelayCount = 0 // 记录因选择而延迟的次数
+let lastSelectionText = '' // 记录上次选择的文本内容
+const MAX_SELECTION_DELAY_COUNT = 5 // 最大延迟次数，防止无限延迟（5次 = 0.5秒）
 
 // 视口相关
 const containerRef = ref<HTMLElement | null>(null)
@@ -128,11 +131,38 @@ function getBindingsFor(node: MarkdownNode) {
   }
 }
 
-// 检测是否有活动选择
+// 检测是否有活动选择（仅在代码块外时返回true，代码块内的选择不应阻止渲染）
 function hasActiveSelection(): boolean {
   if (typeof window === 'undefined') return false
   const selection = window.getSelection()
-  return selection !== null && selection.toString().length > 0
+  if (!selection || selection.rangeCount === 0 || selection.toString().length === 0) return false
+  
+  // 检查选择范围是否在代码块内
+  const range = selection.getRangeAt(0)
+  const commonAncestor = range.commonAncestorContainer
+  
+  // 检查公共祖先节点是否在代码块内
+  let checkElement: Element | null = null
+  if (commonAncestor instanceof Element) {
+    checkElement = commonAncestor
+  } else if (commonAncestor.parentElement) {
+    checkElement = commonAncestor.parentElement
+  }
+  
+  if (!checkElement) return true // 如果无法确定，保守地返回 true（阻止渲染）
+  
+  // 使用 closest 向上遍历 DOM 树查找代码块容器
+  const hasWrapper = checkElement.closest('.code-block-wrapper') !== null
+  const hasMonaco = checkElement.closest('.monaco-editor') !== null
+  const hasEditor = checkElement.closest('.code-block-editor') !== null
+  const isInCodeBlock = hasWrapper || hasMonaco || hasEditor
+  
+  // 如果选择在代码块内，返回false（不阻止渲染）
+  if (isInCodeBlock) {
+    return false
+  }
+  
+  return true
 }
 
 // 批次渲染函数
@@ -182,13 +212,41 @@ function scheduleBatch(increment: number) {
     return
   }
 
-  // 如果用户正在选择，延迟渲染
-  if (hasActiveSelection()) {
-    if (batchTimeout) {
-      clearTimeout(batchTimeout)
+  // 如果用户正在选择，延迟渲染（但不超过最大延迟次数）
+  // 只在选择内容发生变化时延迟（用户正在拖拽选择），如果选择已经稳定，不延迟
+  const currentSelection = hasActiveSelection()
+  if (currentSelection) {
+    const selection = window.getSelection()
+    const currentSelectionText = selection?.toString() || ''
+    const isSelectionChanging = currentSelectionText !== lastSelectionText
+    
+    if (isSelectionChanging && selectionDelayCount < MAX_SELECTION_DELAY_COUNT) {
+      // 用户正在拖拽选择，延迟渲染
+      selectionDelayCount++
+      lastSelectionText = currentSelectionText
+      if (batchTimeout) {
+        clearTimeout(batchTimeout)
+      }
+      batchTimeout = window.setTimeout(() => scheduleBatch(increment), 100)
+      return
+    } else if (!isSelectionChanging) {
+      // 选择已经稳定，不延迟，继续渲染
+      if (selectionDelayCount > 0) {
+        selectionDelayCount = 0
+        lastSelectionText = ''
+      }
     }
-    batchTimeout = window.setTimeout(() => scheduleBatch(increment), 100)
-    return
+  } else {
+    // 没有选择，重置状态
+    if (selectionDelayCount > 0 || lastSelectionText) {
+      selectionDelayCount = 0
+      lastSelectionText = ''
+    }
+  }
+  
+  // 如果超过最大延迟次数，强制继续渲染
+  if (selectionDelayCount >= MAX_SELECTION_DELAY_COUNT) {
+    selectionDelayCount = 0 // 重置计数器
   }
 
   if (batchTimeout) {
