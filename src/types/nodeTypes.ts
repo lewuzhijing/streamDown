@@ -64,6 +64,7 @@ export interface CodeBlockNode extends BaseNode {
   type: "code_block";
   code: string;
   language?: string;
+  raw?: string; // 原始 Markdown 文本
 }
 
 /**
@@ -94,6 +95,7 @@ export interface ImageNode extends BaseNode {
   src: string;
   alt?: string;
   title?: string;
+  raw?: string; // 原始 Markdown 文本
 }
 
 /**
