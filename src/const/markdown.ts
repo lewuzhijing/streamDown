@@ -172,7 +172,8 @@ export const defaultMarkdown = `
   \\cos\\theta & -\\sin\\theta & 0 \\\\
   \\sin\\theta & \\cos\\theta & 0 \\\\
   0 & 0 & 1
-  \\end{bmatrix}$$
+  \\end{bmatrix}
+  $$
   
   复合变换的齐次坐标表示：
   
