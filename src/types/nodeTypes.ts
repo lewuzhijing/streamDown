@@ -73,7 +73,7 @@ export interface CodeBlockNode extends BaseNode {
 export interface LatexBlockNode extends BaseNode {
   type: "latex_block";
   formula: string;
-  raw: string;
+  raw?: string;
   loading?: boolean;
 }
 
@@ -83,7 +83,7 @@ export interface LatexBlockNode extends BaseNode {
 export interface LatexInlineNode extends BaseNode {
   type: "latex_inline";
   formula: string;
-  raw: string;
+  raw?: string;
   loading?: boolean;
 }
 

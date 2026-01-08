@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import MarkdownIt from 'markdown-it'
 import type { ListNode as ListNodeType } from '../../types/nodeTypes'
 
