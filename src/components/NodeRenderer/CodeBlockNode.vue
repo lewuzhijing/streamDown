@@ -31,14 +31,14 @@ const {
   readOnly: true,
   MAX_HEIGHT: 600,
   minimap: { enabled: false },
-  lineNumbers: 'on', // 或其他模式
-  lineNumbersMinChars: 3, // 行号最小字符宽度
-  selectOnLineNumbers: true, // 点击行号时选择对应行
-  wordWrap: 'on',
-  wrappingIndent: 'same',
+  lineNumbers: 'on' as const,
+  lineNumbersMinChars: 3,
+  selectOnLineNumbers: true,
+  wordWrap: 'on' as const,
+  wrappingIndent: 'same' as const,
   // 流式更新优化配置
-  updateThrottleMs: 50, // 50ms 节流，减少高频更新
-  revealDebounceMs: 75, // 75ms 防抖，减少滚动频率
+  updateThrottleMs: 50,
+  revealDebounceMs: 75,
   autoScrollOnUpdate: true,
 })
 

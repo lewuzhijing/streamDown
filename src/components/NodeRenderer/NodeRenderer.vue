@@ -9,6 +9,8 @@ import ListNode from './ListNode.vue'
 import ImageNode from './ImageNode.vue'
 import LatexNode from './LatexNode.vue'
 import CodeBlockNode from './CodeBlockNode.vue'
+import BlockquoteNode from './BlockquoteNode.vue'
+import TableNode from './TableNode.vue'
 import PlaceholderNode from './PlaceholderNode.vue'
 
 interface Props {
@@ -19,6 +21,9 @@ interface Props {
   typewriter?: boolean
   maxLiveNodes?: number
   virtualizationEnabled?: boolean
+  enableImageRender?: boolean
+  enableCodeBlockRender?: boolean
+  enableFormulaRender?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -28,7 +33,10 @@ const props = withDefaults(defineProps<Props>(), {
   batchConfig: () => ({}),
   typewriter: true,
   maxLiveNodes: 0,
-  virtualizationEnabled: false
+  virtualizationEnabled: false,
+  enableImageRender: true,
+  enableCodeBlockRender: true,
+  enableFormulaRender: true
 })
 
 // 合并批次配置
@@ -101,8 +109,83 @@ function shouldRenderNode(index: number): boolean {
   return !incrementalRenderingActive.value || index < renderedCount.value
 }
 
+// 将节点转换为文本节点（用于禁用渲染时显示原始 Markdown 文本）
+function convertNodeToTextNode(node: MarkdownNode): MarkdownNode {
+  switch (node.type) {
+    case 'image': {
+      const imageNode = node as import('../../types/nodeTypes').ImageNode
+      // 优先使用原始 Markdown 文本，如果没有则构造
+      if (imageNode.raw) {
+        return {
+          type: 'text',
+          index: node.index,
+          content: imageNode.raw
+        } as import('../../types/nodeTypes').TextNode
+      }
+      // 如果没有 raw，则根据现有数据构造
+      const alt = imageNode.alt || ''
+      const src = imageNode.src || ''
+      return {
+        type: 'text',
+        index: node.index,
+        content: `![${alt}](${src})`
+      } as import('../../types/nodeTypes').TextNode
+    }
+    case 'code_block': {
+      const codeNode = node as import('../../types/nodeTypes').CodeBlockNode
+      // 优先使用原始 Markdown 文本，如果没有则构造
+      if (codeNode.raw) {
+        return {
+          type: 'text',
+          index: node.index,
+          content: codeNode.raw
+        } as import('../../types/nodeTypes').TextNode
+      }
+      // 如果没有 raw，则根据现有数据构造
+      const lang = codeNode.language ? `\`\`\`${codeNode.language}\n` : '```\n'
+      return {
+        type: 'text',
+        index: node.index,
+        content: `${lang}${codeNode.code}\n\`\`\``
+      } as import('../../types/nodeTypes').TextNode
+    }
+    case 'latex_block':
+    case 'latex_inline': {
+      const latexNode = node as import('../../types/nodeTypes').LatexBlockNode | import('../../types/nodeTypes').LatexInlineNode
+      // 优先使用原始 Markdown 文本（raw 字段已包含分隔符）
+      if (latexNode.raw) {
+        return {
+          type: 'text',
+          index: node.index,
+          content: latexNode.raw
+        } as import('../../types/nodeTypes').TextNode
+      }
+      // 如果没有 raw，则根据现有数据构造
+      const delimiter = node.type === 'latex_block' ? '$$' : '$'
+      return {
+        type: 'text',
+        index: node.index,
+        content: `${delimiter}${latexNode.formula}${delimiter}`
+      } as import('../../types/nodeTypes').TextNode
+    }
+    default:
+      return node
+  }
+}
+
 // 获取节点组件
 function getNodeComponent(node: MarkdownNode) {
+  // 根据配置决定是否渲染特定类型的节点
+  if (node.type === 'image' && !props.enableImageRender) {
+    return TextNode
+  }
+  if (node.type === 'code_block' && !props.enableCodeBlockRender) {
+    return TextNode
+  }
+  if ((node.type === 'latex_block' || node.type === 'latex_inline') && !props.enableFormulaRender) {
+    return TextNode
+  }
+
   switch (node.type) {
     case 'text':
       return TextNode
@@ -119,13 +202,34 @@ function getNodeComponent(node: MarkdownNode) {
       return LatexNode
     case 'code_block':
       return CodeBlockNode
+    case 'blockquote':
+      return BlockquoteNode
+    case 'table':
+      return TableNode
     default:
       return TextNode
   }
 }
 
 // 获取节点的绑定属性
-function getBindingsFor(node: MarkdownNode) {
+function getBindingsFor(node: MarkdownNode): { node: MarkdownNode } {
+  // 如果节点类型被禁用渲染，转换为文本节点
+  if (node.type === 'image' && !props.enableImageRender) {
+    return {
+      node: convertNodeToTextNode(node) as MarkdownNode
+    }
+  }
+  if (node.type === 'code_block' && !props.enableCodeBlockRender) {
+    return {
+      node: convertNodeToTextNode(node) as MarkdownNode
+    }
+  }
+  if ((node.type === 'latex_block' || node.type === 'latex_inline') && !props.enableFormulaRender) {
+    return {
+      node: convertNodeToTextNode(node) as MarkdownNode
+    }
+  }
+  
   return {
     node
   }
@@ -426,13 +530,13 @@ onUnmounted(() => {
         <component v-if="shouldRenderNode(item.index) && item.node.type !== 'code_block' && typewriter !== false"
           :is="getNodeComponent(item.node)"
           :index-key="`${indexKey || 'markdown-renderer'}-${item.index}`"
-          v-bind="getBindingsFor(item.node)"
+          v-bind="getBindingsFor(item.node) as any"
           class="node-content" />
 
         <!-- 代码块直接渲染，无过渡动画 -->
         <component v-else-if="shouldRenderNode(item.index)" :is="getNodeComponent(item.node)"
           :index-key="`${indexKey || 'markdown-renderer'}-${item.index}`"
-          v-bind="getBindingsFor(item.node)"
+          v-bind="getBindingsFor(item.node) as any"
           class="node-content" />
 
         <!-- 占位符 -->
