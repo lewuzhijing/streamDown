@@ -2,7 +2,11 @@
 
 基于Vue3实现的通用可扩展Markdown流式渲染组件，支持高性能的内容渲染，适用于大模型智能对话机器人的答案展示。
 
-> 参照 [markstream-vue](https://github.com/Simon-He95/markstream-vue) 的设计理念，实现了一个高性能的流式Markdown渲染解决方案。
+## 项目概述
+
+StreamDown 是一个专为流式内容渲染设计的 Markdown 组件，特别适用于大模型智能对话场景。组件支持实时流式渲染、代码高亮、LaTeX 公式渲染等核心功能，并针对性能进行了深度优化。
+
+> 📖 **详细文档**：更多技术实现细节请参考 [Markdown流式渲染组件技术文档.md](./Markdown流式渲染组件技术文档.md)
 
 ## 功能特性
 
@@ -214,13 +218,13 @@ const startStream = () => {
 
 ```bash
 # 启动开发服务器
-npm run dev
+pnpm run dev
 
 # 构建生产版本
-npm run build
+pnpm run build
 
 # 预览生产版本
-npm run preview
+pnpm run preview
 ```
 
 ## 浏览器支持
