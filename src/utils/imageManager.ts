@@ -155,6 +155,32 @@ class ImageManager {
       errors,
     };
   }
+
+  /**
+   * 获取所有缓存的图片 URL 列表
+   */
+  getAllCachedImages(): string[] {
+    return Array.from(this.imageCache.keys());
+  }
+
+  /**
+   * 保留指定列表的图片，删除其他图片
+   * @param keepList 需要保留的图片 URL 列表
+   */
+  removeImagesExcept(keepList: string[]): void {
+    const keepSet = new Set(keepList);
+    const toRemove: string[] = [];
+
+    this.imageCache.forEach((_, src) => {
+      if (!keepSet.has(src)) {
+        toRemove.push(src);
+      }
+    });
+
+    toRemove.forEach((src) => {
+      this.removeImage(src);
+    });
+  }
 }
 
 // 导出单例
