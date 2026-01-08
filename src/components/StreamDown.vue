@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { ref, watch, computed, markRaw } from 'vue'
+import { ref, watch, computed, markRaw, nextTick } from 'vue'
 import NodeRenderer from './NodeRenderer/NodeRenderer.vue'
 import { getMarkdown, parseMarkdownToStructure } from 'stream-markdown-parser'
 import type { ParsedNode, ParseOptions, MarkdownIt } from 'stream-markdown-parser'
 import type { MarkdownNode } from '../types/nodeTypes'
+import { memoryManager } from '../utils/memoryManager'
+import { imageManager } from '../utils/imageManager'
 
 // Props定义
 interface Props {
@@ -11,13 +13,21 @@ interface Props {
   streaming?: boolean // 是否正在流式输出
   parseOptions?: ParseOptions // stream-markdown-parser 解析选项
   customMarkdownIt?: (md: MarkdownIt) => MarkdownIt // 自定义 markdown-it 配置
+  enableImageRender?: boolean // 是否渲染图片
+  enableCodeBlockRender?: boolean // 是否渲染代码块
+  enableFormulaRender?: boolean // 是否渲染公式
+  enableDebugParseTree?: boolean // 是否打印解析树结构
 }
 
 const props = withDefaults(defineProps<Props>(), {
   streamContent: '',
   streaming: false,
   parseOptions: () => ({}),
-  customMarkdownIt: undefined
+  customMarkdownIt: undefined,
+  enableImageRender: true,
+  enableCodeBlockRender: true,
+  enableFormulaRender: true,
+  enableDebugParseTree: false
 })
 
 // 创建 markdown-it 实例
@@ -39,6 +49,90 @@ const mergedParseOptions = computed(() => {
 
 // 状态管理
 const parsedNodes = ref<MarkdownNode[]>([])
+
+/**
+ * 从节点数组中提取所有图片 URL
+ */
+function extractImageUrls(nodes: MarkdownNode[]): string[] {
+  const imageUrls: string[] = []
+  nodes.forEach((node) => {
+    if (node.type === 'image') {
+      const imageNode = node as import('../types/nodeTypes').ImageNode
+      if (imageNode.src) {
+        imageUrls.push(imageNode.src)
+      }
+    }
+  })
+  return imageUrls
+}
+
+/**
+ * 清理旧的节点，保留最近的节点
+ */
+function cleanupOldNodes(): void {
+  const currentCount = parsedNodes.value.length
+  const recommendedCount = memoryManager.getRecommendedNodeCount(currentCount)
+  
+  if (currentCount <= recommendedCount) {
+    return // 不需要清理
+  }
+
+  // 保留最近的节点（从数组末尾保留）
+  const nodesToKeep = parsedNodes.value.slice(-recommendedCount)
+  
+  // 更新索引，确保索引连续
+  nodesToKeep.forEach((node, index) => {
+    node.index = index
+  })
+  
+  parsedNodes.value = markRaw(nodesToKeep)
+  
+  console.log(`[MemoryManager] 清理节点: ${currentCount} -> ${recommendedCount}`)
+}
+
+/**
+ * 清理图片缓存，只保留当前节点中使用的图片
+ */
+function cleanupImageCache(): void {
+  // 获取当前节点中所有图片 URL
+  const imageUrlsInUse = extractImageUrls(parsedNodes.value)
+  
+  // 获取所有缓存的图片
+  const allCachedImages = imageManager.getAllCachedImages()
+  
+  // 清理不在使用中的图片缓存
+  imageManager.removeImagesExcept(imageUrlsInUse)
+  
+  const removedCount = allCachedImages.length - imageUrlsInUse.length
+  if (removedCount > 0) {
+    console.log(`[MemoryManager] 清理图片缓存: 移除 ${removedCount} 张未使用的图片`)
+  }
+}
+
+/**
+ * 执行内存清理
+ */
+function performMemoryCleanup(): void {
+  const nodeCount = parsedNodes.value.length
+  const imageCacheSize = imageManager.getCacheStats().total
+  
+  if (memoryManager.shouldCleanup(nodeCount, imageCacheSize)) {
+    console.log(`[MemoryManager] 检测到需要清理内存: 节点数=${nodeCount}, 图片缓存=${imageCacheSize}`)
+    
+    // 先清理节点
+    cleanupOldNodes()
+    
+    // 再清理图片缓存（基于清理后的节点）
+    cleanupImageCache()
+    
+    // 输出清理后的统计信息
+    const stats = memoryManager.getMemoryStats(
+      parsedNodes.value.length,
+      imageManager.getCacheStats().total
+    )
+    console.log(`[MemoryManager] 清理完成: 节点数=${stats.nodeCount}, 图片缓存=${stats.imageCacheSize}, 估算内存=${stats.estimatedMemory}KB`)
+  }
+}
 
 /**
  * 将 stream-markdown-parser 的 ParsedNode 转换为 MarkdownNode
@@ -63,18 +157,21 @@ function convertParsedNodeToMarkdownNode(parsedNode: ParsedNode, index: number, 
       return headingResult
 
     case 'paragraph':
-      // 从 raw 字段或 children 中提取内容（stream-markdown-parser 返回的是 raw 字段或 children）
+      // 优先使用 raw 字段（包含原始 Markdown 语法），这样可以保留行内语法如 **加粗**、*斜体*、`代码` 等
       const paragraphRaw = (parsedNode as any).raw || ''
       const paragraphChildren = (parsedNode as any).children || []
-      // 如果 raw 为空，尝试从 children 中提取文本
+      // 如果 raw 字段存在且非空，直接使用它（包含原始 Markdown 语法）
+      // 否则，尝试从 children 中提取文本（作为后备方案）
       let paragraphText = paragraphRaw
       if (!paragraphText && paragraphChildren.length > 0) {
         paragraphText = paragraphChildren.map((child: any) => child.content || child.text || child.raw || '').join('')
       }
+      // 如果仍然为空，使用 content 字段作为最后的后备
+      const finalParagraphText = paragraphText || (parsedNode as any).content || ''
       const paragraphResult = {
         ...base,
         type: 'paragraph',
-        content: paragraphText || (parsedNode as any).content || '',
+        content: finalParagraphText,
       } as MarkdownNode
       return paragraphResult
 
@@ -89,6 +186,7 @@ function convertParsedNodeToMarkdownNode(parsedNode: ParsedNode, index: number, 
         type: 'code_block',
         code: codeBlockCode,
         language: (parsedNode as any).language || (parsedNode as any).lang || (parsedNode as any).info || undefined,
+        raw: parsedRaw || undefined, // 保存原始 Markdown 文本
       } as MarkdownNode
       return codeBlockResult
 
@@ -114,12 +212,14 @@ function convertParsedNodeToMarkdownNode(parsedNode: ParsedNode, index: number, 
       const imageSrc = (parsedNode as any).src || ''
       const imageAlt = (parsedNode as any).alt || ''
       const imageTitle = (parsedNode as any).title
+      const imageRaw = (parsedNode as any).raw
       return {
         ...base,
         type: 'image',
         src: imageSrc,
         alt: imageAlt,
         title: imageTitle,
+        raw: imageRaw || undefined, // 保存原始 Markdown 文本
       } as MarkdownNode
 
     case 'list':
@@ -130,7 +230,8 @@ function convertParsedNodeToMarkdownNode(parsedNode: ParsedNode, index: number, 
         items: ((parsedNode as any).items || []).map((item: any, idx: number) => ({
           type: 'list_item' as const,
           index: index * 1000 + idx,
-          content: item.content || item.text || '',
+          // 优先使用 raw 字段（包含原始 Markdown 语法），这样可以保留行内语法
+          content: item.raw || item.content || item.text || '',
         })),
       } as MarkdownNode
 
@@ -178,6 +279,10 @@ function convertParsedNodeToMarkdownNode(parsedNode: ParsedNode, index: number, 
 const parseContent = (content: string, final: boolean = false) => {
   if (!content || content.trim().length === 0) {
     parsedNodes.value = []
+    // 如果启用调试，即使内容为空也打印
+    if (props.enableDebugParseTree) {
+      console.log('解析树结构:', parsedNodes.value)
+    }
     return
   }
 
@@ -189,7 +294,7 @@ const parseContent = (content: string, final: boolean = false) => {
     }
 
     const parsed = parseMarkdownToStructure(content, mdInstance.value, parseOptions)
-    console.log('parsed', parsed)
+    // console.log('parsed', parsed)
     // 转换为 MarkdownNode 格式
     const converted: MarkdownNode[] = []
     let currentIndex = 0
@@ -268,6 +373,16 @@ const parseContent = (content: string, final: boolean = false) => {
       currentIndex++
     }
     parsedNodes.value = markRaw(converted)
+    
+    // 如果启用调试，打印解析树结构
+    if (props.enableDebugParseTree) {
+      console.log('解析树结构:', parsedNodes.value)
+    }
+    
+    // 检查并执行内存清理（异步执行，避免阻塞渲染）
+    nextTick(() => {
+      performMemoryCleanup()
+    })
   } catch (error) {
     console.error('Markdown 解析错误:', error)
     // 解析失败时返回一个文本节点
@@ -276,6 +391,10 @@ const parseContent = (content: string, final: boolean = false) => {
       index: 0,
       content: content,
     }]
+    // 如果启用调试，即使解析失败也打印
+    if (props.enableDebugParseTree) {
+      console.log('解析树结构:', parsedNodes.value)
+    }
   }
 }
 
@@ -298,7 +417,14 @@ watch(
 
 <template>
   <div id="streamdown-container" class="streamdown-container">
-    <NodeRenderer :nodes="parsedNodes" :index-key="'streamdown'" :incremental-rendering="streaming" :typewriter="true"
+    <NodeRenderer 
+      :nodes="parsedNodes" 
+      :index-key="'streamdown'" 
+      :incremental-rendering="streaming" 
+      :typewriter="true"
+      :enable-image-render="enableImageRender"
+      :enable-code-block-render="enableCodeBlockRender"
+      :enable-formula-render="enableFormulaRender"
       :batch-config="{
         initialRenderBatchSize: 40,
         renderBatchSize: 16,
@@ -310,7 +436,7 @@ watch(
 
 <style scoped>
 .streamdown-container {
-  width: 100%;
+  width: 90%;
   max-width: 100%;
   margin: 0 auto;
   padding: 20px;
